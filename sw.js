@@ -1,7 +1,7 @@
 // App-shell cache so the installed app opens instantly and survives a dead
 // connection. Only same-origin shell files are cached; speed-test traffic and
 // web fonts go straight to the network. Bump CACHE when shell files change.
-const CACHE = "internetspeed-v1";
+const CACHE = "internetspeed-v2";
 const SHELL = [
   "./",
   "./index.html",
