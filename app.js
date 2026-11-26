@@ -481,16 +481,20 @@
   function updateRecord(result) {
     const prev = readRecord();
     if (prev && result.download <= prev.dl + 0.05) return;
+    const record = { dl: result.download, ul: result.upload, ts: Date.now() };
     try {
-      localStorage.setItem(
-        RECORD_KEY,
-        JSON.stringify({ dl: result.download, ul: result.upload, ts: Date.now() }),
-      );
+      localStorage.setItem(RECORD_KEY, JSON.stringify(record));
     } catch {
       /* storage may be unavailable; rendering still shows this session */
       return;
     }
     renderRecord();
+    // The android-app shell mirrors the record into the home-screen widget.
+    try {
+      window.AndroidApp?.saveRecord(JSON.stringify(record));
+    } catch {
+      /* web build has no bridge */
+    }
   }
 
   // Calendar-aware day key so "today/yesterday" also works across Jalali
@@ -521,10 +525,11 @@
     const yesterday = new Date(now);
     yesterday.setDate(yesterday.getDate() - 1);
 
-    const clock = new Intl.DateTimeFormat(
-      isFa ? "fa-IR-u-nu-latn" : "en-US",
-      { hour: isFa ? "2-digit" : "numeric", minute: "2-digit", hour12: !isFa },
-    ).format(date);
+    const clock = new Intl.DateTimeFormat(isFa ? "fa-IR-u-nu-latn" : "en-US", {
+      hour: isFa ? "2-digit" : "numeric",
+      minute: "2-digit",
+      hour12: !isFa,
+    }).format(date);
 
     let prefix = "";
     if (dayKey(date, calendar) === dayKey(now, calendar)) {
@@ -627,6 +632,7 @@
     let samples = [];
     let tone = "download";
     let max = 100;
+    let peak = 0;
 
     function toneColor(p) {
       if (tone === "latency") return p.latency;
@@ -702,10 +708,16 @@
       const step = width / (MAX_SAMPLES - 1);
       const top = 5;
       const floor = height - 3;
-      const yFor = (value) =>
-        floor - Math.min(Math.max(value, 0) / max, 1) * (floor - top);
 
       const smoothed = smoothSeries(samples);
+      // Range to the traced line, not to the dial: the gauge's tier jumps are
+      // 2.5x wide, and sharing them made the chart dive exactly when the speed
+      // rose past a tier boundary.
+      peak = Math.max(peak, ...smoothed);
+      const span = Math.max(max, peak * 1.06);
+      const yFor = (value) =>
+        floor - Math.min(Math.max(value, 0) / span, 1) * (floor - top);
+
       const points = smoothed.map((value, index) => [
         index * step,
         yFor(value),
@@ -750,6 +762,7 @@
 
     function reset() {
       samples = [];
+      peak = 0;
       draw();
     }
 
@@ -981,7 +994,8 @@
       // Only re-range at the finish line when the result clearly belongs to a
       // different class than the live scale — never for a borderline sample.
       if (safeValue > max) fitted = fitTier(safeValue);
-      else if (safeValue > 0 && safeValue < max / 3) fitted = fitTier(safeValue);
+      else if (safeValue > 0 && safeValue < max / 3)
+        fitted = fitTier(safeValue);
       if (fitted !== max) {
         max = fitted;
         buildTicks(true);
@@ -1339,10 +1353,7 @@
       if (settled) break;
       if (elapsed >= maxMs) break;
       if (bail?.({ elapsed, bytes: totalBytes - startBytes })) break;
-      if (
-        elapsed >= CONFIG.capGraceMs &&
-        totalBytes - startBytes >= capBytes
-      ) {
+      if (elapsed >= CONFIG.capGraceMs && totalBytes - startBytes >= capBytes) {
         break;
       }
     }
@@ -1470,7 +1481,9 @@
             const seconds = Math.max((performance.now() - sentAt) / 1000, 0.05);
             const mbps = (chunkBytes * 8) / (seconds * 1000);
             agg.rateEma =
-              agg.rateEma == null ? mbps : agg.rateEma + (mbps - agg.rateEma) * 0.4;
+              agg.rateEma == null
+                ? mbps
+                : agg.rateEma + (mbps - agg.rateEma) * 0.4;
             const target = (agg.rateEma * CONFIG.uploadTargetMs) / 8000;
             chunkBytes = Math.round(
               Math.min(
@@ -1653,10 +1666,14 @@
     } catch {
       /* ignore */
     }
-    els.themeColor?.setAttribute(
-      "content",
-      state.mode === "light" ? "#EDF1F6" : "#080A0D",
-    );
+    const barColor = state.mode === "light" ? "#EDF1F6" : "#080A0D";
+    els.themeColor?.setAttribute("content", barColor);
+    // The android-app shell paints its status bar to match the page.
+    try {
+      window.AndroidApp?.setStatusBarColor(barColor);
+    } catch {
+      /* web build has no bridge */
+    }
     syncModeUi();
     repaintCanvases();
   }
@@ -1688,27 +1705,23 @@
 
   function syncGaugeState() {
     const dict = I18N[state.lang];
-    els.gaugeStyleBox
-      .querySelectorAll("[data-gauge-choice]")
-      .forEach((btn) => {
-        const choice = btn.dataset.gaugeChoice;
-        btn.setAttribute("aria-checked", String(choice === state.gauge));
-        btn.setAttribute(
-          "aria-label",
-          dict[`gauge_${choice}`] != null ? dict[`gauge_${choice}`] : choice,
-        );
-      });
+    els.gaugeStyleBox.querySelectorAll("[data-gauge-choice]").forEach((btn) => {
+      const choice = btn.dataset.gaugeChoice;
+      btn.setAttribute("aria-checked", String(choice === state.gauge));
+      btn.setAttribute(
+        "aria-label",
+        dict[`gauge_${choice}`] != null ? dict[`gauge_${choice}`] : choice,
+      );
+    });
   }
 
   function syncSwatchState() {
-    els.themeSwatches
-      .querySelectorAll("[data-theme-choice]")
-      .forEach((btn) => {
-        btn.setAttribute(
-          "aria-checked",
-          String(btn.dataset.themeChoice === state.theme),
-        );
-      });
+    els.themeSwatches.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+      btn.setAttribute(
+        "aria-checked",
+        String(btn.dataset.themeChoice === state.theme),
+      );
+    });
   }
 
   function setHaptic(level) {
@@ -1945,7 +1958,6 @@
       // until three have landed.
       if (buffer.length < 3) return;
       gauge.setTarget(smoothed);
-      chart.setMax(gauge.max);
     };
   }
 
@@ -2375,6 +2387,16 @@
 
   function downloadCard() {
     if (!state.results) return;
+    // WebView has no blob-download support; hand the PNG to the android-app
+    // shell, which saves it into Pictures.
+    if (window.AndroidApp?.saveImage) {
+      try {
+        window.AndroidApp.saveImage(els.shareCanvas.toDataURL("image/png"));
+        return;
+      } catch {
+        /* fall through to the browser path */
+      }
+    }
     els.shareCanvas.toBlob((blob) => {
       if (!blob) return;
       const url = URL.createObjectURL(blob);
@@ -2395,7 +2417,9 @@
         els.shareCanvas.toBlob(resolve, "image/png"),
       );
       if (!blob) return;
-      const file = new File([blob], "internet-speed.png", { type: "image/png" });
+      const file = new File([blob], "internet-speed.png", {
+        type: "image/png",
+      });
       if (navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
           files: [file],
@@ -2480,6 +2504,24 @@
       true,
     );
 
+    // Right-click and devtools shortcuts are off for this page. A deterrent
+    // only — the browser menu can still open devtools.
+    document.addEventListener("contextmenu", (event) => event.preventDefault());
+    document.addEventListener("keydown", (event) => {
+      const key = event.key;
+      // Cmd+Option+I/J/C is the devtools combo on macOS; Ctrl/Shift covers
+      // Windows and Linux.
+      const devtools =
+        key === "F12" ||
+        ((event.ctrlKey || event.metaKey) &&
+          (event.shiftKey || (event.metaKey && event.altKey)) &&
+          ["I", "J", "C"].includes(key.toUpperCase()));
+      if (devtools) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    });
+
     document.addEventListener("click", (event) => {
       if (!settingsIsOpen()) return;
       // Re-rendered swatches detach the clicked node; its click still belongs
@@ -2515,6 +2557,24 @@
     applyLang();
     refreshResultUi();
     loadConnectionInfo();
+
+    try {
+      window.AndroidApp?.setStatusBarColor(
+        state.mode === "light" ? "#EDF1F6" : "#080A0D",
+      );
+      // Seed the native widget with a record saved before the app shell existed.
+      const saved = readRecord();
+      if (saved) window.AndroidApp?.saveRecord(JSON.stringify(saved));
+    } catch {
+      /* web build has no bridge */
+    }
+
+    // Cache the app shell so an installed copy opens offline.
+    if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+      navigator.serviceWorker.register("./sw.js").catch(() => {
+        /* offline shell is a bonus; the test still runs without it */
+      });
+    }
   }
 
   if (document.readyState === "loading") {
